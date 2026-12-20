@@ -1,0 +1,72 @@
+// Optional integration checks: npm install --no-save jsdom; npm run test:dom
+// DOM execution is not a replacement for Chrome/Brave network-rule testing.
+const {JSDOM}=require('jsdom');
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+const extension=path.resolve(__dirname,'../extension');
+function load(w,names){for(const name of names)w.eval(fs.readFileSync(path.join(extension,name),'utf8'));}
+const core=['psl-data.js','directory.js','identity.js','engine.js'];
+const tick=()=>new Promise(r=>setImmediate(r));
+(async()=>{
+  const dom=new JSDOM(fs.readFileSync(path.join(extension,'popup.html'),'utf8'),{url:'https://extension.example/popup.html',runScripts:'outside-only'});
+  const w=dom.window;load(w,core);
+  let settings={...w.Sentinel.DEFAULTS};
+  const requests=[];
+  w.chrome={runtime:{getURL:p=>'https://extension.example/'+p,openOptionsPage(){},async sendMessage(m){requests.push(m);if(m.type==='settings')return{settings};if(m.type==='save'){settings=w.Sentinel.validateSettings(m.settings);return{settings};}if(m.type==='analyze')return{result:w.Sentinel.analyze(m.url,settings,{linkText:m.linkText})};}},tabs:{async query(){return[{url:'https://www.google.com/'}];}}};
+  load(w,['ui.js','popup.js']);await tick();
+  assert.equal(w.document.querySelector('#identity-title').textContent,'Known Google domain match');
+  assert.equal(w.document.querySelector('#hostname strong').textContent,'google.com');
+  assert.equal(w.document.querySelector('#score').textContent,'0');
+  assert.equal(w.document.querySelector('.result-details').open,false);
+  assert.equal(w.document.querySelector('.advanced').open,false);
+  w.document.querySelector('#protect').click();await tick();
+  assert.ok(settings.protected.includes('google.com'));
+  assert.equal(w.document.querySelector('#protect').textContent,'Remove saved site');
+  w.document.querySelector('#protect').click();await tick();assert.equal(settings.protected.length,0);
+  w.document.querySelector('#url').value='https://www.go0Gle.com/';
+  w.document.querySelector('#check-form').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await tick();
+  assert.equal(w.document.querySelector('#verdict').textContent,'High suspicion');
+  assert.equal(w.document.querySelector('#identity-title').textContent,'No directory match');
+  assert.ok(w.document.querySelector('#comparison').textContent.includes('google.com'));
+  assert.equal(w.document.querySelector('#hostname strong').textContent,'go0gle.com');
+  console.log('PASS popup identity, domain highlighting and lookalike comparison');
+  console.log('PASS simple saved-site toggle and technical details collapsed by default');
+  // Warning rendering rechecks displayed-label evidence from its own URL.
+  const warn=new JSDOM(fs.readFileSync(path.join(extension,'warning.html'),'utf8'),{url:'https://extension.example/warning.html?label=www.google.com#https://elsewhere.example/',runScripts:'outside-only'});
+  const v=warn.window;load(v,core);v.chrome={runtime:{async sendMessage(m){return{result:v.Sentinel.analyze(m.url,settings,{linkText:m.linkText})};}}};load(v,['ui.js','warning.js']);await tick();
+  assert.ok(v.document.querySelector('#signals').textContent.includes('Displayed address differs from destination'));
+  assert.equal(v.document.querySelector('#continue').disabled,false);
+  console.log('PASS warning retains and displays label-mismatch evidence');
+  // Content-script flow: a deceptive displayed domain cannot navigate normally.
+  const page=new JSDOM('<a id="fake" href="https://elsewhere.example/">www.google.com</a><a id="official" href="https://www.google.com/">Google</a>',{url:'https://source.example/',runScripts:'outside-only'});
+  const p=page.window;load(p,core);const sent=[];
+  p.chrome={runtime:{async sendMessage(m){sent.push(m);return{settings:p.Sentinel.DEFAULTS};}},storage:{onChanged:{addListener(){}}}};
+  load(p,['content.js']);await tick();
+  p.document.querySelector('#official').dispatchEvent(new p.MouseEvent('pointerover',{bubbles:true}));await tick();
+  assert.equal(p.document.querySelectorAll('body > div').length,1,'official-domain hover must create a bubble');
+  const click=new p.MouseEvent('click',{bubbles:true,cancelable:true});p.document.querySelector('#fake').dispatchEvent(click);await tick();
+  assert.equal(click.defaultPrevented,true);assert.equal(sent.at(-1).type,'warn-link');assert.equal(sent.at(-1).linkText,'www.google.com');
+  assert.equal(p.document.querySelectorAll('body > div').length,0,'bubble closes after interception');
+  console.log('PASS known-domain hover and misleading-label click interception');
+  const inspection=new JSDOM(fs.readFileSync(path.join(extension,'inspect.html'),'utf8'),{url:'https://extension.example/inspect.html#https://example.com/',runScripts:'outside-only'});
+  const i=inspection.window;load(i,core);
+  let calls=0;
+  i.chrome={runtime:{getURL:p=>'https://extension.example/'+p,async sendMessage(m){calls++;if(m.type==='settings')return{settings:i.Sentinel.DEFAULTS};if(m.type==='analyze')return{result:i.Sentinel.withFeed(i.Sentinel.analyze(m.url),{source:'Phishing.Database',status:'ready',checkedAt:Date.now(),count:100,match:false})};}},tabs:{async query(){throw new Error('Inspection page must use fragment, not active-tab URL.');}}};
+  load(i,['ui.js','popup.js']);await tick();
+  assert.equal(i.document.querySelector('#context').textContent,'LINK CHECK');assert.equal(i.document.querySelector('#hostname').textContent,'example.com');
+  assert.ok(i.document.querySelector('#checks').textContent.includes('No exact hostname match'));
+  assert.ok(i.document.querySelector('#checks').textContent.includes('list downloaded'));
+  assert.equal(calls,2);
+  console.log('PASS local right-click results page with feed freshness in optional details');
+  const options=new JSDOM(fs.readFileSync(path.join(extension,'options.html'),'utf8'),{url:'https://extension.example/options.html',runScripts:'outside-only'});
+  const o=options.window;load(o,core);
+  let saved;
+  o.chrome={runtime:{async sendMessage(m){if(m.type==='settings')return{settings:o.Sentinel.DEFAULTS};if(m.type==='save'){saved=o.Sentinel.validateSettings(m.settings);return{settings:saved};}}}};
+  load(o,['ui.js','options.js']);await tick();
+  assert.equal(o.document.querySelector('#autoFeed').checked,true);
+  o.document.querySelector('#protected').value='mybank.com';o.document.querySelector('#autoFeed').checked=false;
+  o.document.querySelector('#settings-form').dispatchEvent(new o.Event('submit',{bubbles:true,cancelable:true}));await tick();
+  assert.equal(saved.autoFeed,false);assert.equal(saved.protected[0],'mybank.com');
+  console.log('PASS saved-sites settings and optional automatic-update switch');
+  for(const d of [dom,warn,page,inspection,options])d.window.close();
+  console.log('All 6 DOM integration scenarios passed.');
+})().catch(e=>{console.error(e);process.exitCode=1;});
