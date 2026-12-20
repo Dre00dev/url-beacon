@@ -1,0 +1,14 @@
+{
+  "name": "url-beacon",
+  "version": "1.2.0",
+  "private": true,
+  "description": "An offline, explainable malicious URL detector WebExtension",
+  "scripts": {
+    "test": "node --test tests/*.test.cjs",
+    "build": "node scripts/build.cjs",
+    "test:browser": "node tests/browser.cjs",
+    "test:dom": "node tests/ui-dom.cjs",
+    "test:feed": "node tests/feed-integration.cjs"
+  },
+  "license": "MIT"
+}

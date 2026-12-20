@@ -1,0 +1,14 @@
+node_modules/
+package-lock.json
+playwright-report/
+test-results/
+
+# Generated browser builds
+dist/
+# Local credentials and environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
